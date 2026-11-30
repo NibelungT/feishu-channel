@@ -1,0 +1,200 @@
+"""飞书适配层测试：卡片结构、回复生命周期、问答往返。全部离线。"""
+
+import asyncio
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from feishu_channel import Answer, Option, Question, match_option  # noqa: E402
+from feishu_channel import cards  # noqa: E402
+from feishu_channel.feishu import FeishuReply  # noqa: E402
+from feishu_channel.interactions import InteractionBroker  # noqa: E402
+
+
+class FakeApi:
+    """记录调用的假 API，行为与真实实现一致：返回递增的 message_id。"""
+
+    def __init__(self) -> None:
+        self.cards: list[dict] = []
+        self.texts: list[str] = []
+        self.patches: list[tuple[str, dict]] = []
+        self._n = 0
+
+    async def create_card(self, chat_id, card, reply_to=None):
+        self._n += 1
+        self.cards.append(card)
+        return f"om_{self._n}"
+
+    async def create_text(self, chat_id, text, reply_to=None):
+        self.texts.append(text)
+        return ""
+
+    async def patch_card(self, message_id, card):
+        self.patches.append((message_id, card))
+
+
+def _card_text(card: dict) -> str:
+    for el in card.get("elements", []):
+        if el.get("tag") == "div":
+            return el["text"]["content"]
+    return ""
+
+
+def _buttons(card: dict) -> list[dict]:
+    for el in card.get("elements", []):
+        if el.get("tag") == "action":
+            return el["actions"]
+    return []
+
+
+# ---------------- 卡片构造 ----------------
+
+
+def test_choice_card_has_buttons_with_token() -> None:
+    q = Question("查哪个环境？", options=(Option("测试环境", "test-log"), Option("生产环境")))
+    card = cards.choice_card(q, "tok_1")
+    buttons = _buttons(card)
+    assert [b["text"]["content"] for b in buttons] == ["测试环境", "生产环境"]
+    assert buttons[0]["value"] == {"kind": "answer", "token": "tok_1", "label": "测试环境"}
+    assert "test-log" in _card_text(card) or "test-log" in str(card)
+
+
+def test_needs_buttons_threshold() -> None:
+    two = Question("q", options=(Option("a"), Option("b")))
+    five = Question("q", options=tuple(Option(str(i)) for i in range(5)))
+    multi = Question("q", options=(Option("a"), Option("b")), multi_select=True)
+    assert cards.needs_buttons(two) is True
+    assert cards.needs_buttons(five) is False   # 太多，按钮排不下
+    assert cards.needs_buttons(multi) is False  # 多选，退回编号文本
+
+
+def test_fallback_text_is_numbered() -> None:
+    q = Question("哪些？", options=(Option("a", "说明"), Option("b")), multi_select=True)
+    text = cards.fallback_text(q)
+    assert "1. a — 说明" in text
+    assert "2. b" in text
+    assert "可多选" in text
+
+
+def test_resolved_card_has_no_buttons() -> None:
+    card = cards.resolved_card("已选择：测试环境", "→ **测试环境**")
+    assert _buttons(card) == []
+    assert card["header"]["template"] == "green"
+
+
+# ---------------- 选项归一化 ----------------
+
+
+def test_match_option_variants() -> None:
+    q = Question("q", options=(Option("测试环境"), Option("生产环境")))
+    assert match_option(q, "1") == Answer("测试环境", 0)
+    assert match_option(q, "2").value == "生产环境"
+    assert match_option(q, "1,2").value == "测试环境、生产环境"
+    assert match_option(q, "生产").value == "生产环境"
+    assert match_option(q, "我也不知道").value == "我也不知道"
+    assert not match_option(q, "")
+
+
+# ---------------- 回复生命周期 ----------------
+
+
+async def test_update_creates_then_patches() -> None:
+    api, broker = FakeApi(), InteractionBroker()
+    reply = FeishuReply(api, "oc_1", broker=broker, throttle=0)
+    await reply.update("第一段")
+    await reply.update("第一段第二段")
+    assert len(api.cards) == 1
+    assert len(api.patches) == 1
+    assert _card_text(api.patches[0][1]) == "第一段第二段"
+
+
+async def test_throttle_drops_middle_frames() -> None:
+    api, broker = FakeApi(), InteractionBroker()
+    reply = FeishuReply(api, "oc_1", broker=broker, throttle=60)
+    await reply.update("a")
+    await reply.update("ab")       # 被节流丢弃
+    await reply.finish("abc")      # 最终内容必定写入
+    assert len(api.cards) == 1
+    assert len(api.patches) == 1
+    assert _card_text(api.patches[0][1]) == "abc"
+
+
+async def test_finish_is_idempotent() -> None:
+    api, broker = FakeApi(), InteractionBroker()
+    reply = FeishuReply(api, "oc_1", broker=broker, throttle=0)
+    await reply.finish("最终")
+    await reply.finish("再来一次")
+    assert reply.closed is True
+    assert len(api.patches) == 0 and len(api.cards) == 1
+
+
+async def test_close_without_content_renders_notice() -> None:
+    api, broker = FakeApi(), InteractionBroker()
+    reply = FeishuReply(api, "oc_1", broker=broker)
+    await reply.close()
+    assert len(api.cards) == 1
+    assert "没有产出" in _card_text(api.cards[0])
+
+
+# ---------------- 问答往返 ----------------
+
+
+async def test_ask_choice_roundtrip() -> None:
+    api, broker = FakeApi(), InteractionBroker()
+    reply = FeishuReply(api, "oc_1", broker=broker)
+    q = Question("查哪个环境？", options=(Option("测试环境"), Option("生产环境")), timeout=5)
+
+    async def click() -> None:
+        for _ in range(50):
+            if broker.has_pending("oc_1"):
+                break
+            await asyncio.sleep(0.01)
+        # 模拟按钮回调：带 token 精确命中
+        broker.resolve(broker.pending_token("oc_1"), "生产环境")
+
+    asyncio.create_task(click())
+    answer = await reply.ask(q)
+    assert answer == Answer("生产环境", 1)
+    assert len(api.cards) == 1
+
+
+async def test_ask_falls_back_to_text() -> None:
+    api, broker = FakeApi(), InteractionBroker()
+    reply = FeishuReply(api, "oc_1", broker=broker)
+    q = Question("选哪些？", options=(Option("a"), Option("b")), multi_select=True, timeout=5)
+
+    async def reply_text() -> None:
+        for _ in range(50):
+            if broker.has_pending("oc_1"):
+                break
+            await asyncio.sleep(0.01)
+        broker.resolve_text("oc_1", "1,2")
+
+    asyncio.create_task(reply_text())
+    answer = await reply.ask(q)
+    assert answer.value == "a、b"
+    assert api.texts and "可多选" in api.texts[0]
+
+
+async def test_ask_timeout_returns_empty() -> None:
+    api, broker = FakeApi(), InteractionBroker()
+    reply = FeishuReply(api, "oc_1", broker=broker)
+    answer = await reply.ask(Question("有人吗", timeout=0.1))
+    assert answer == Answer("")
+    assert not broker.has_pending("oc_1")
+
+
+def main() -> None:
+    tests = [v for k, v in globals().items() if k.startswith("test_") and callable(v)]
+    for fn in tests:
+        if asyncio.iscoroutinefunction(fn):
+            asyncio.run(fn())
+        else:
+            fn()
+        print(f"  ok  {fn.__name__}")
+    print(f"\n{len(tests)} 项全部通过")
+
+
+if __name__ == "__main__":
+    main()
