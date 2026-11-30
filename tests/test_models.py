@@ -48,6 +48,34 @@ def test_prompt_with_file() -> None:
     assert "[文件: error.log（2KB）]" in msg.prompt()
 
 
+def test_file_as_text_decodes_utf8_and_truncates() -> None:
+    f = File("error.log", ("日志行\n" * 10).encode("utf-8"))
+    text = f.as_text()
+    assert text.startswith("日志行")
+    assert f.as_text(limit=5).endswith("（文件较长，已截断到 5 字）")
+
+
+def test_file_as_text_handles_gbk() -> None:
+    f = File("gbk.log", "中文日志".encode("gb18030"))
+    assert f.as_text() == "中文日志"
+
+
+def test_file_as_text_rejects_binary() -> None:
+    assert File("a.zip", b"PK\x03\x04\x00\x00binary").as_text() == ""
+
+
+def test_prompt_includes_file_content() -> None:
+    msg = Incoming(
+        id="om_9",
+        chat_id="oc_1",
+        sender=Sender("ou_1", "张三"),
+        file=File("error.log", b"java.lang.NullPointerException"),
+    )
+    text = msg.prompt()
+    assert "--- error.log 内容 ---" in text
+    assert "NullPointerException" in text
+
+
 def test_forward_render_and_images_note() -> None:
     forward = ForwardedChat(
         lines=(

@@ -59,7 +59,11 @@ class Image:
 
 @dataclass(frozen=True, slots=True)
 class File:
-    """一个已下载的文件。是否可读由业务侧决定，模型层不判断类型。"""
+    """一个已下载的文件。
+
+    是否文本由内容自己说话：`as_text()` 遇到二进制（含 NUL 字节）返回空串，
+    这样上层不用靠扩展名猜类型——`.log` 也可能是二进制，`.txt` 也有 GBK 编码。
+    """
 
     name: str
     data: bytes
@@ -67,6 +71,26 @@ class File:
     @property
     def size_kb(self) -> int:
         return len(self.data) // 1024
+
+    def as_text(self, limit: int = 20000) -> str:
+        """取出文本内容，供拼进 prompt；二进制返回空串。"""
+        if not self.data:
+            return ""
+        if b"\x00" in self.data[:8192]:
+            return ""          # 二进制，别硬解
+        text = ""
+        for encoding in ("utf-8", "gb18030"):
+            try:
+                text = self.data.decode(encoding)
+                break
+            except UnicodeDecodeError:
+                continue
+        else:
+            text = self.data.decode("utf-8", errors="replace")
+        text = text.strip()
+        if len(text) > limit:
+            return text[:limit] + f"\n…（文件较长，已截断到 {limit} 字）"
+        return text
 
 
 @dataclass(frozen=True, slots=True)
@@ -146,6 +170,13 @@ class Incoming:
                 )
         if body:
             parts.append(body)
+        if self.file is not None:
+            content = self.file.as_text()
+            if content:
+                # 文本文件直接把内容带上：排查问题时日志正文比文件名有用得多
+                parts.append(f"--- {self.file.name} 内容 ---\n{content}")
+            else:
+                parts.append("（这个文件不是文本或无法解码，内容未附带）")
         return "\n".join(parts)
 
     def attachments(self) -> tuple[Image, ...]:

@@ -25,6 +25,7 @@ __all__ = [
     "FakeReply",
     "streaming",
     "match_option",
+    "split_text",
 ]
 
 
@@ -66,6 +67,33 @@ class Answer:
 
 class UnsupportedInteraction(RuntimeError):
     """当前渠道不支持反问（例如纯文本落地的 NullReply）。"""
+
+
+def split_text(text: str, limit: int = 3500) -> list[str]:
+    """按段落边界把长文切成多段，单段不超过 limit。
+
+    飞书单条消息装不下长回答，整段塞进去会被截断。优先在换行处切，
+    避免把一句日志劈成两半；实在没有换行（比如一长串堆栈）才硬切。
+    """
+    if limit <= 0 or len(text) <= limit:
+        return [text] if text else [""]
+
+    chunks: list[str] = []
+    buffer = ""
+    for line in text.splitlines(keepends=True):
+        while len(line) > limit:
+            if buffer:
+                chunks.append(buffer)
+                buffer = ""
+            chunks.append(line[:limit])
+            line = line[limit:]
+        if len(buffer) + len(line) > limit:
+            chunks.append(buffer)
+            buffer = ""
+        buffer += line
+    if buffer:
+        chunks.append(buffer)
+    return chunks
 
 
 def match_option(question: Question, raw: str) -> Answer:

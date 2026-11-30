@@ -28,10 +28,11 @@ from .reply import (
     Reply,
     UnsupportedInteraction,
     match_option,
+    split_text,
     streaming,
 )
 
-__version__ = "0.1.1"
+__version__ = "0.1.2"
 
 __all__ = [
     "Incoming",
@@ -55,6 +56,7 @@ __all__ = [
     "UnsupportedInteraction",
     "streaming",
     "match_option",
+    "split_text",
     "InteractionBroker",
     "Orchestrator",
     "ProgressReply",

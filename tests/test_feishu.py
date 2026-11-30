@@ -129,6 +129,26 @@ async def test_finish_is_idempotent() -> None:
     assert len(api.patches) == 0 and len(api.cards) == 1
 
 
+async def test_long_answer_is_split_into_messages() -> None:
+    api, broker = FakeApi(), InteractionBroker()
+    reply = FeishuReply(api, "oc_1", broker=broker, throttle=0, max_chars=50)
+    long_text = "\n".join(f"第{i}行内容" for i in range(40))   # 远超 50 字
+    await reply.finish(long_text)
+
+    assert len(api.cards) == 1, "首段进卡片"
+    assert api.texts, "其余应作为追加消息发出"
+    assert all("（续）" in t for t in api.texts)
+    assert all(len(t.replace("（续）\n", "")) <= 60 for t in api.texts)
+
+
+async def test_short_answer_stays_in_one_card() -> None:
+    api, broker = FakeApi(), InteractionBroker()
+    reply = FeishuReply(api, "oc_1", broker=broker, throttle=0, max_chars=50)
+    await reply.finish("短回答")
+    assert api.texts == []
+    assert len(api.cards) == 1
+
+
 async def test_close_without_content_renders_notice() -> None:
     api, broker = FakeApi(), InteractionBroker()
     reply = FeishuReply(api, "oc_1", broker=broker)

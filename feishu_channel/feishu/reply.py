@@ -11,7 +11,7 @@ from typing import Any, Protocol
 
 from .. import cards
 from ..interactions import InteractionBroker
-from ..reply import Answer, Question, match_option
+from ..reply import Answer, Question, match_option, split_text
 
 __all__ = ["FeishuApi", "FeishuReply"]
 
@@ -47,6 +47,7 @@ class FeishuReply:
         reply_to: str | None = None,
         title: str = "回答",
         throttle: float = 0.8,
+        max_chars: int = 3500,
     ) -> None:
         self._api = api
         self._chat_id = chat_id
@@ -54,6 +55,7 @@ class FeishuReply:
         self._reply_to = reply_to
         self._title = title
         self._throttle = throttle
+        self._max_chars = max_chars
 
         self._message_id: str | None = None
         self._latest = ""
@@ -74,10 +76,20 @@ class FeishuReply:
         self._last_patch = now
 
     async def finish(self, text: str) -> None:
+        """写入最终内容。超长时拆成多条：首段进卡片，其余按序补发。
+
+        飞书单条消息装不下长回答，整段塞进去会被截断，所以这里主动分片，
+        而不是指望卡片能显示完。
+        """
         if self._closed:
             return
         self._latest = text
-        await self._render(text)
+        chunks = split_text(text, self._max_chars)
+        await self._render(chunks[0])
+        for chunk in chunks[1:]:
+            await self._api.create_text(
+                self._chat_id, f"（续）\n{chunk}", self._reply_to
+            )
         self._closed = True
 
     async def close(self) -> None:

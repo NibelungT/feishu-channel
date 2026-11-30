@@ -7,6 +7,9 @@
 | 概念 | 作用 |
 | --- | --- |
 | `Incoming` | 归一化后的入站消息：文本 / 图片 / 文件 / 合并转发，全部是 frozen 值对象 |
+
+文件会自动取正文（`File.as_text()`：UTF-8/GBK 都认，二进制返回空串，超长截断），
+排查时日志内容比文件名有用得多。
 | `Reply` | 出站回复的生命周期：流式更新 → 最终消息；需要时还能 `ask()` 反问 |
 
 业务代码看不到 `message.content`、`image_key`、`msg_type` 这些飞书字段。
@@ -78,6 +81,8 @@ Orchestrator(handler, TurnPolicy(lock_wait=2, turn_timeout=600, heartbeat=5))
 - [x] 责任链：`guards.py`（去重 / 白名单 / @判断）
 - [x] 长连接入口：`feishu/channel.py`
 - [x] 编排：串行 / 超时 / 心跳 / 取消
+- [x] 文件正文提取（`File.as_text`）
+- [x] 长回答自动分片（`split_text`，首段进卡片、其余补发）
 
 ## 用法
 
