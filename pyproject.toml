@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "feishu-channel"
-version = "0.1.0"
+version = "0.1.1"
 description = "把飞书消息与卡片能力封装成可复用的库，不带任何 Agent SDK 依赖"
 requires-python = ">=3.11"
 dependencies = []
