@@ -143,6 +143,25 @@ class FeishuChannel:
             asyncio.run_coroutine_threadsafe(self._dispatch(data), loop)
 
     async def _dispatch(self, data: Any) -> None:
+        """事件入口。任何未预料的异常都必须被吃掉并留痕。
+
+        协程是 create_task 起出来的，异常没人 await，只会以
+        "Task exception was never retrieved" 的形式延迟出现——用户侧表现就是
+        "消息发出去没反应"。所以这里兜一层底：记日志 + 尽量回一句。
+        """
+        try:
+            await self._handle_event(data)
+        except Exception:
+            logger.exception("处理事件失败")
+            try:
+                raw = self._to_raw(data)
+                await self._send_text(
+                    raw.chat_id, "⚠️ 处理这条消息时出错了，请看服务端日志。", raw.id
+                )
+            except Exception:
+                logger.exception("连错误提示都没发出去")
+
+    async def _handle_event(self, data: Any) -> None:
         try:
             raw = self._to_raw(data)
         except Exception:
@@ -270,11 +289,12 @@ class FeishuChannel:
         return self._api
 
     async def _ack(self, message_id: str) -> None:
-        api = self._api_source()
-        add = getattr(api, "add_reaction", None)
-        if add is None:
-            return
+        """加个表情表示"看到了"。失败绝不影响主流程——连取 API 都可能抛。"""
         try:
+            api = self._api_source()
+            add = getattr(api, "add_reaction", None)
+            if add is None:
+                return
             await add(message_id, self._config.ack_emoji)
         except Exception:
             logger.debug("加表情失败 message_id=%s", message_id, exc_info=True)

@@ -205,6 +205,32 @@ async def test_ask_timeout_returns_empty() -> None:
     assert not broker.has_pending("oc_1")
 
 
+def test_all_modules_import() -> None:
+    """编译期错误（比如 def 和 import 挤在一行）测试不会自动发现，这里兜住。
+
+    之前 api.py 出过 IndentationError：只有真正发消息时才会 import 它，
+    结果线上第一条消息就崩，而单元测试全绿。
+    """
+    import importlib
+
+    for name in (
+        "feishu_channel",
+        "feishu_channel.cards",
+        "feishu_channel.guards",
+        "feishu_channel.incoming",
+        "feishu_channel.interactions",
+        "feishu_channel.orchestration",
+        "feishu_channel.reply",
+        "feishu_channel.feishu",
+        "feishu_channel.feishu.api",
+        "feishu_channel.feishu.channel",
+        "feishu_channel.feishu.media",
+        "feishu_channel.feishu.parsers",
+        "feishu_channel.feishu.reply",
+    ):
+        importlib.import_module(name)
+
+
 def main() -> None:
     tests = [v for k, v in globals().items() if k.startswith("test_") and callable(v)]
     for fn in tests:

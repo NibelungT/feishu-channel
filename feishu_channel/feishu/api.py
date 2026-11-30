@@ -83,7 +83,8 @@ class LarkFeishuApi:
             raise RuntimeError(f"发送消息失败：{response.code} {response.msg}")
         return response.data.message_id if response.data else ""
 
-    def _patch(self, message_id: str, card: dict[str, Any]) -> None:        from lark_oapi.api.im.v1 import PatchMessageRequest, PatchMessageRequestBody
+    def _patch(self, message_id: str, card: dict[str, Any]) -> None:
+        from lark_oapi.api.im.v1 import PatchMessageRequest, PatchMessageRequestBody
 
         request = (
             PatchMessageRequest.builder()
