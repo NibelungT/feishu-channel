@@ -83,6 +83,20 @@ def test_resolved_card_has_no_buttons() -> None:
     assert card["header"]["template"] == "green"
 
 
+def test_stream_card_has_no_header_by_default() -> None:
+    """正文回答不带 header：深色模式下彩色标题栏会变成一大块蓝底，很丑。"""
+    card = cards.stream_card("正文")
+    assert "header" not in card
+    assert _card_text(card) == "正文"
+
+
+def test_notice_card_keeps_header() -> None:
+    """提示卡（失败/不支持）仍要有标题，才能一眼看出是哪种状态。"""
+    card = cards.notice_card("出错了", "⚠️ 处理失败", kind="error")
+    assert card["header"]["template"] == "red"
+    assert card["header"]["title"]["content"] == "⚠️ 处理失败"
+
+
 # ---------------- 选项归一化 ----------------
 
 

@@ -45,7 +45,7 @@ class FeishuReply:
         *,
         broker: InteractionBroker,
         reply_to: str | None = None,
-        title: str = "回答",
+        title: str = "",
         throttle: float = 0.8,
         max_chars: int = 3500,
     ) -> None:

@@ -54,14 +54,21 @@ def _button(label: str, value: dict[str, Any], kind: str = "default") -> dict[st
 
 
 def _card(title: str, elements: list[dict[str, Any]], color: str = "blue") -> dict[str, Any]:
-    return {
-        "config": {"wide_screen_mode": True},
-        "header": {"template": color, "title": {"tag": "plain_text", "content": title}},
+    """建卡片。`title` 为空时不带 header——正文回答用这种，看起来就是普通消息，
+    而不是顶着一条彩色标题栏（深色模式下会变成一大块蓝底）。"""
+    card: dict[str, Any] = {
+        "config": {"wide_screen_mode": True, "update_multi": True},
         "elements": elements,
     }
+    if title.strip():
+        card["header"] = {
+            "template": color,
+            "title": {"tag": "plain_text", "content": title},
+        }
+    return card
 
 
-def stream_card(text: str, title: str = "回答") -> dict[str, Any]:
+def stream_card(text: str, title: str = "") -> dict[str, Any]:
     """流式输出用的卡片：只有一段 markdown，反复 patch 它。"""
     return _card(title, [_md(text or "…")], "blue")
 
