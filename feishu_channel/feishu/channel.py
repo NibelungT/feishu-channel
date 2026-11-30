@@ -34,6 +34,9 @@ __all__ = ["FeishuChannelConfig", "FeishuChannel", "Handler"]
 logger = logging.getLogger(__name__)
 
 Handler = Callable[[Incoming, Reply], Awaitable[None]]
+# 在进入编排之前处理消息（命令、审批关键词、选择题答案）。
+# 返回字符串 = 已处理，用它作为回复发出；返回 None = 继续走正常流程。
+PreDispatch = Callable[[Incoming], Awaitable[str | None]]
 _SILENT_EVENTS = (
     "im.message.reaction.created_v1",
     "im.message.reaction.deleted_v1",
@@ -64,12 +67,14 @@ class FeishuChannel:
         api: FeishuApi | None = None,
         media: MediaSource | None = None,
         broker: InteractionBroker | None = None,
+        pre_dispatch: PreDispatch | None = None,
     ) -> None:
         self._config = config
         self._client = client
         self._api = api
         self._media = media
         self._broker = broker or InteractionBroker()
+        self._pre_dispatch = pre_dispatch
         self._loop: asyncio.AbstractEventLoop | None = None
         self._orchestrator = Orchestrator(handler, config.policy)
         self._chain = GuardChain(
@@ -147,6 +152,19 @@ class FeishuChannel:
         accepted = await self._chain(incoming, delivery)
         if accepted is None:
             return
+
+        # 命令/审批/选择题答案必须在拿会话锁之前处理：
+        # 否则上一轮还占着锁，"/cancel" 会先撞上"排队中"，永远取消不掉。
+        if self._pre_dispatch is not None:
+            handled = None
+            try:
+                handled = await self._pre_dispatch(accepted)
+            except Exception:
+                logger.exception("pre_dispatch 处理失败 chat_id=%s", accepted.chat_id)
+            if handled is not None:
+                if handled:
+                    await self._send_text(accepted.chat_id, handled, accepted.id)
+                return
 
         reply = FeishuReply(
             self._api_source(), accepted.chat_id, broker=self._broker, reply_to=accepted.id

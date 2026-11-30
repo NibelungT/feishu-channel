@@ -45,12 +45,12 @@ class FakeMedia:
         return None
 
 
-def event(msg_type="text", content=None, chat_type="group", sender="ou_1"):
+def event(msg_type="text", content=None, chat_type="group", sender="ou_1", mid="om_100"):
     body = content if content is not None else json.dumps({"text": "订单报错了"})
     return SimpleNamespace(
         event=SimpleNamespace(
             message=SimpleNamespace(
-                message_id="om_100",
+                message_id=mid,
                 chat_id="oc_9",
                 message_type=msg_type,
                 content=body,
@@ -146,6 +146,33 @@ async def test_card_action_resolves_question() -> None:
     await channel._dispatch(event())
     await task
     assert "按 生产环境 查" in json.dumps(api.cards[-1], ensure_ascii=False)
+
+
+async def test_pre_dispatch_bypasses_busy_turn() -> None:
+    """命令必须在编排层之前处理，否则上一轮占着锁时 /cancel 永远进不来。"""
+    api = FakeApi()
+    started = asyncio.Event()
+
+    async def handler(msg, reply):
+        started.set()
+        await asyncio.sleep(0.6)
+
+    handled: list[str] = []
+
+    async def pre_dispatch(msg):
+        handled.append(msg.text)
+        return "已中断当前任务。" if msg.text == "/cancel" else None
+
+    cfg = FeishuChannelConfig(app_id="a", app_secret="b", ack_emoji="", require_mention=False)
+    channel = FeishuChannel(cfg, handler, api=api, media=FakeMedia(), pre_dispatch=pre_dispatch)
+
+    long_task = asyncio.create_task(channel._dispatch(event()))
+    await asyncio.wait_for(started.wait(), timeout=2)
+
+    await channel._dispatch(event(content=json.dumps({"text": "/cancel"}), mid="om_101"))
+
+    assert "已中断当前任务。" in api.texts, "命令应立即回复，不能被锁挡住"
+    await long_task
 
 
 def main() -> None:
