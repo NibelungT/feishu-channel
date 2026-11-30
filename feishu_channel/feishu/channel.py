@@ -89,17 +89,27 @@ class FeishuChannel:
     # ---- 启动 ----
 
     def run(self) -> None:
-        """建立长连接并常驻。阻塞调用，Ctrl+C 退出。"""
-        self._loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(self._loop)
+        """建立长连接并常驻。阻塞调用，Ctrl+C 退出。
+
+        **loop 必须用 lark 自己的那一个**：`lark_oapi.ws.client` 在模块导入时就
+        `loop = asyncio.get_event_loop()` 绑定了全局 loop，`start()` 全程用它驱动。
+        如果这里再 `new_event_loop()` 并设为当前 loop，就会变成两个 loop——
+        lark 在 A 上收消息，我们把协程丢进从不运行的 B，消息收到了也不处理。
+        """
+        from lark_oapi.ws import client as ws_client
+
         ws = lark.ws.Client(
             self._config.app_id,
             self._config.app_secret,
             event_handler=self.build_event_handler(),
             log_level=lark.LogLevel.INFO,
         )
+        self._loop = ws_client.loop
         logger.info("飞书长连接启动")
-        ws.start()
+        try:
+            ws.start()
+        except KeyboardInterrupt:
+            logger.info("收到 Ctrl+C，长连接已停止")
 
     def build_event_handler(self):
         """注册事件处理器。没注册的事件只要控制台订阅了就会刷 "processor not found"。"""
@@ -115,9 +125,22 @@ class FeishuChannel:
     # ---- 事件入口（跑在 lark 的线程里）----
 
     def _on_message_event(self, data: Any) -> None:
-        if self._loop is None:
+        """把事件投递成协程执行。
+
+        回调通常在 loop 线程里触发，此时直接 create_task；
+        如果回调来自别的线程（或还没跑起来），才走线程安全的投递。
+        """
+        loop = self._loop
+        if loop is None:
             return
-        asyncio.run_coroutine_threadsafe(self._dispatch(data), self._loop)
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if running is loop:
+            loop.create_task(self._dispatch(data))
+        else:
+            asyncio.run_coroutine_threadsafe(self._dispatch(data), loop)
 
     async def _dispatch(self, data: Any) -> None:
         try:
