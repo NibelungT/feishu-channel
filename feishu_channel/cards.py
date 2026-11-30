@@ -40,6 +40,15 @@ def _md(content: str) -> dict[str, Any]:
     return {"tag": "div", "text": {"tag": "lark_md", "content": content}}
 
 
+def _md_block(content: str) -> dict[str, Any]:
+    """整块正文：用 `markdown` 元素，代码围栏、表格、列表都能渲染。
+
+    和 `_md` 的区别是这里不做 div 包装，也就没有 lark_md 的限制——
+    lark_md 不认 ``` 围栏，代码会连反引号一起原样显示。
+    """
+    return {"tag": "markdown", "content": content}
+
+
 def _note(content: str) -> dict[str, Any]:
     return {"tag": "note", "elements": [{"tag": "plain_text", "content": content}]}
 
@@ -70,7 +79,7 @@ def _card(title: str, elements: list[dict[str, Any]], color: str = "blue") -> di
 
 def stream_card(text: str, title: str = "") -> dict[str, Any]:
     """流式输出用的卡片：只有一段 markdown，反复 patch 它。"""
-    return _card(title, [_md(text or "…")], "blue")
+    return _card(title, [_md_block(text or "…")], "blue")
 
 
 def notice_card(text: str, title: str = "提示", kind: str = "info") -> dict[str, Any]:

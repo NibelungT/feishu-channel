@@ -38,6 +38,8 @@ def _card_text(card: dict) -> str:
     for el in card.get("elements", []):
         if el.get("tag") == "div":
             return el["text"]["content"]
+        if el.get("tag") == "markdown":
+            return el["content"]
     return ""
 
 
