@@ -72,6 +72,12 @@ class File:
     def size_kb(self) -> int:
         return len(self.data) // 1024
 
+    @property
+    def size_label(self) -> str:
+        """小于 1KB 时显示字节，否则显示 KB——日志文件常小于 1KB，报 0KB 会误导。"""
+        size = len(self.data)
+        return f"{size}B" if size < 1024 else f"{size // 1024}KB"
+
     def as_text(self, limit: int = 20000) -> str:
         """取出文本内容，供拼进 prompt；二进制返回空串。"""
         if not self.data:
@@ -157,7 +163,7 @@ class Incoming:
         """
         parts: list[str] = [f"[发送者: {self.sender.display()}]"]
         if self.file is not None:
-            parts.append(f"[文件: {self.file.name}（{self.file.size_kb}KB）]")
+            parts.append(f"[文件: {self.file.name}（{self.file.size_label}）]")
         if self.forward is not None:
             parts.append(f"[转发了一段聊天记录，共 {len(self.forward)} 条]")
         body = self.text.strip()

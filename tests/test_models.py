@@ -46,6 +46,7 @@ def test_prompt_with_file() -> None:
         file=File("error.log", b"x" * 2048),
     )
     assert "[文件: error.log（2KB）]" in msg.prompt()
+    assert File("tiny.log", b"x" * 40).size_label == "40B"
 
 
 def test_file_as_text_decodes_utf8_and_truncates() -> None:
