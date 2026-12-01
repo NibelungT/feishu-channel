@@ -18,9 +18,11 @@ from .media import MediaSource
 
 __all__ = [
     "RawMessage",
+    "Mention",
     "parse_post",
     "parse_message",
     "parser",
+    "render_mentions",
     "UnsupportedMessage",
     "PARSERS",
 ]
@@ -30,6 +32,19 @@ _AT_TAG = re.compile(r"<at\b[^>]*>(.*?)</at>", re.S)
 
 class UnsupportedMessage(RuntimeError):
     """当前渠道不处理的消息类型。"""
+
+
+@dataclass(frozen=True, slots=True)
+class Mention:
+    """事件里的 @ 记录。
+
+    `key` 是正文里的占位符（文本消息长这样：`{"text": "@_user_1 在吗"}`），
+    名字和 open_id 只在这个字段里有，正文里查不到。
+    """
+
+    key: str = ""
+    open_id: str = ""
+    name: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,6 +59,8 @@ class RawMessage:
     sender_name: str = ""
     is_p2p: bool = False
     mentioned: bool = False
+    mentions: tuple[Mention, ...] = ()
+    bot_open_id: str = ""
 
 
 Parser = Callable[[RawMessage, MediaSource], Awaitable[Incoming]]
@@ -75,6 +92,22 @@ def _base(raw: RawMessage, **kwargs: Any) -> Incoming:
         sender=Sender(raw.sender_id, raw.sender_name),
         **kwargs,
     )
+
+
+def render_mentions(text: str, mentions: tuple[Mention, ...], bot_open_id: str = "") -> str:
+    """把正文里的 `@_user_1` 占位符换成人看得懂的东西。
+
+    对自己的 @ 直接抹掉——它只是"叫醒"用的，残留在提示词里会让模型
+    以为用户在念一串编号；对别人的 @ 保留成名字，模型才知道用户在跟谁说话。
+    """
+    for mention in mentions:
+        if not mention.key:
+            continue
+        if not bot_open_id or mention.open_id == bot_open_id:
+            text = text.replace(mention.key, " ")
+        else:
+            text = text.replace(mention.key, f"@{mention.name or '用户'}")
+    return text
 
 
 def parse_post(content: str) -> tuple[str, list[str]]:
@@ -119,8 +152,9 @@ def parse_post(content: str) -> tuple[str, list[str]]:
 
 @parser("text")
 async def _text(raw: RawMessage, media: MediaSource) -> Incoming:
-    # <at user_id="ou_x">张三</at> → @张三
+    # 富文本风格是 <at user_id="ou_x">张三</at>，文本消息则只有 "@_user_1" 占位符
     text = _AT_TAG.sub(lambda m: f"@{m.group(1).strip()}", _payload(raw.content).get("text") or "")
+    text = render_mentions(text, raw.mentions, raw.bot_open_id)
     return _base(raw, text=text.strip())
 
 

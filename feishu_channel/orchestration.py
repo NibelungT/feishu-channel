@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from dataclasses import dataclass, field
 from typing import Awaitable, Callable
@@ -20,6 +21,8 @@ from .incoming import Incoming
 from .reply import Answer, Question, Reply
 
 __all__ = ["TurnPolicy", "ProgressReply", "Orchestrator"]
+
+logger = logging.getLogger(__name__)
 
 Handler = Callable[[Incoming, Reply], Awaitable[None]]
 
@@ -217,4 +220,6 @@ class Orchestrator:
             try:
                 await progress.push_status(time.monotonic() - turn.started)
             except Exception:
-                return  # 卡片更新失败不该影响主流程
+                # 心跳失败不影响主流程，但一定要留痕：静默退出会让人以为"没在跑"
+                logger.warning("心跳刷新失败，停止心跳", exc_info=True)
+                return

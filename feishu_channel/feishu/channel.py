@@ -26,7 +26,7 @@ from ..orchestration import Orchestrator, TurnPolicy
 from ..reply import Reply
 from .. import cards
 from .media import LarkMediaSource, MediaSource
-from .parsers import RawMessage, UnsupportedMessage, parse_message
+from .parsers import Mention, RawMessage, UnsupportedMessage, parse_message
 from .reply import FeishuApi, FeishuReply
 
 __all__ = ["FeishuChannelConfig", "FeishuChannel", "Handler"]
@@ -51,6 +51,9 @@ class FeishuChannelConfig:
     app_secret: str
     allowed_senders: tuple[str, ...] = ()
     require_mention: bool = True
+    # 机器人自己的 open_id：只有 @ 了它才算"叫我"。留空则启动时自动查，
+    # 查不到就退化成"群里只要有人 @"——宁可多回一句，也不要该回不回。
+    bot_open_id: str = ""
     ack_emoji: str = "SMILE"
     reply_text_when_unsupported: str = "这个类型的消息我还处理不了。"
     guards: Iterable[Guard] = field(default_factory=tuple)
@@ -76,6 +79,7 @@ class FeishuChannel:
         self._broker = broker or InteractionBroker()
         self._pre_dispatch = pre_dispatch
         self._loop: asyncio.AbstractEventLoop | None = None
+        self._bot_open_id = config.bot_open_id
         self._orchestrator = Orchestrator(handler, config.policy)
         self._chain = GuardChain(
             [
@@ -97,6 +101,9 @@ class FeishuChannel:
         lark 在 A 上收消息，我们把协程丢进从不运行的 B，消息收到了也不处理。
         """
         from lark_oapi.ws import client as ws_client
+
+        if not self._bot_open_id:
+            self._bot_open_id = self._fetch_bot_open_id()
 
         ws = lark.ws.Client(
             self._config.app_id,
@@ -193,6 +200,15 @@ class FeishuChannel:
 
         accepted = await self._chain(incoming, delivery)
         if accepted is None:
+            # 责任链拦下的消息以前是彻底无声的，线上只能看到"收到消息"然后没有下文，
+            # 根本分不清是没 @ 到、还是白名单挡了、还是去重。这条日志就是为此而留。
+            logger.info(
+                "这条不处理 chat_id=%s id=%s p2p=%s mentioned=%s（白名单/@/去重任一未过）",
+                raw.chat_id,
+                raw.id,
+                raw.is_p2p,
+                raw.mentioned,
+            )
             return
 
         # 命令/审批/选择题答案必须在拿会话锁之前处理：
@@ -206,6 +222,8 @@ class FeishuChannel:
             if handled is not None:
                 if handled:
                     await self._send_text(accepted.chat_id, handled, accepted.id)
+                else:
+                    logger.info("前置处理返回空内容，不发回复 id=%s", accepted.id)
                 return
 
         reply = FeishuReply(
@@ -253,12 +271,57 @@ class FeishuChannel:
 
     # ---- 内部 ----
 
+    def _fetch_bot_open_id(self) -> str:
+        """查机器人自己的 open_id，用来判断群里 @ 的是不是它。
+
+        不用 lark SDK 是为了能在 `run()` 里同步调用一次；查不到就返回空串，
+        由 `_mentioned` 退化成"有 @ 就处理"。
+        """
+        import json as _json
+        import urllib.request
+
+        try:
+            token_req = urllib.request.Request(
+                "https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal",
+                data=_json.dumps(
+                    {
+                        "app_id": self._config.app_id,
+                        "app_secret": self._config.app_secret,
+                    }
+                ).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+            )
+            with urllib.request.urlopen(token_req, timeout=10) as resp:
+                token = _json.load(resp)["tenant_access_token"]
+
+            info_req = urllib.request.Request(
+                "https://open.feishu.cn/open-apis/bot/v3/info",
+                headers={"Authorization": f"Bearer {token}"},
+            )
+            with urllib.request.urlopen(info_req, timeout=10) as resp:
+                open_id = _json.load(resp)["bot"]["open_id"]
+            logger.info("机器人 open_id=%s", open_id)
+            return open_id
+        except Exception:
+            logger.warning(
+                "获取机器人 open_id 失败，群聊退化为「有 @ 就处理」", exc_info=True
+            )
+            return ""
+
     def _to_raw(self, data: Any) -> RawMessage:
         event = data.event
         message = event.message
         sender = event.sender
         is_p2p = getattr(message, "chat_type", "") == "p2p"
         content = message.content or ""
+        mentions = tuple(
+            Mention(
+                key=getattr(m, "key", "") or "",
+                open_id=getattr(getattr(m, "id", None), "open_id", "") or "",
+                name=getattr(m, "name", "") or "",
+            )
+            for m in (getattr(message, "mentions", None) or ())
+        )
         return RawMessage(
             id=message.message_id,
             chat_id=message.chat_id,
@@ -266,8 +329,23 @@ class FeishuChannel:
             content=content,
             sender_id=getattr(sender.sender_id, "open_id", "") if sender else "",
             is_p2p=is_p2p,
-            mentioned="<at " in content,
+            mentioned=self._mentioned(content, mentions),
+            mentions=mentions,
+            bot_open_id=self._bot_open_id,
         )
+
+    def _mentioned(self, content: str, mentions: tuple[Mention, ...]) -> bool:
+        """群里 @ 的是不是机器人。
+
+        文本消息的 @ 不在 content 里——content 只有 `{"text": "@_user_1 在吗"}`
+        这种占位符，真名和 open_id 在 `message.mentions`。早先只看 content 里有没有
+        `<at `（富文本的写法），结果群里 @ 了也判成没 @，消息被静默丢掉。
+        """
+        if not mentions:
+            return "<at " in content
+        if not self._bot_open_id:
+            return True
+        return any(m.open_id == self._bot_open_id for m in mentions)
 
     def _media_source(self) -> MediaSource:
         if self._media is None:
