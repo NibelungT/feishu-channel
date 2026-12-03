@@ -91,8 +91,8 @@ def _json_bytes(obj: Any) -> int:
     return len(json.dumps(obj, ensure_ascii=False).encode("utf-8"))
 
 
-def _tail_bytes(text: str, budget: int) -> str:
-    """按**字节**预算截尾，前面丢掉的字数明说。
+def _tail_bytes(text: str, budget: int) -> tuple[str, int]:
+    """按**字节**预算截尾，返回 (展示内容, 被省略的字数)。
 
     留尾不留头是因为思考链路越往后越接近结论，开头"我先看看…"信息量低。
 
@@ -101,10 +101,10 @@ def _tail_bytes(text: str, budget: int) -> str:
     残片；省略提示自身也占预算，所以迭代两次把账算平。
     """
     if budget <= 0:
-        return ""
+        return "", len(text)
     data = text.encode("utf-8")
     if len(data) <= budget:
-        return text
+        return text, 0
 
     room = budget
     for _ in range(4):
@@ -121,8 +121,9 @@ def _tail_bytes(text: str, budget: int) -> str:
         "utf-8", errors="ignore"
     )
     if not tail:
-        return ""
-    return f"…（前面 {len(text) - len(tail):,} 字已省略）…\n\n{tail}"
+        return "", len(text)
+    dropped = len(text) - len(tail)
+    return f"…（前面 {dropped:,} 字已省略）…\n\n{tail}", dropped
 
 
 def thinking_panel(
@@ -136,11 +137,17 @@ def thinking_panel(
     `budget` 是可给内容用的字节数（由 stream_card 量完正文后算出来）；
     不传则用卡片上限的一半兜底，方便单独调用。
     """
+    content, dropped = _tail_bytes(
+        text, budget if budget is not None else CARD_MAX_BYTES // 2
+    )
     title = f"**{'思考中' if open_ else '已思考'}**"
     if rounds > 1:
         title += f" · {rounds} 轮"
     title += f" · {len(text):,} 字"
-    content = _tail_bytes(text, budget if budget is not None else CARD_MAX_BYTES // 2)
+    if dropped:
+        # 这里的字数是「这一轮总共想了多少」，不是「卡片里装了多少」。
+        # 不写清楚的话，看到「15,042 字」会以为展开就能看全，实际只有末尾一段。
+        title += f"（展开见末尾 {len(text) - dropped:,} 字）"
     return {
         "tag": "collapsible_panel",
         "expanded": False,
