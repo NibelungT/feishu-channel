@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from .reply import Option, Question
@@ -26,11 +27,10 @@ __all__ = [
 # 超过这个宽度按钮会挤成一团，选项过多时由上层降级成编号文本
 MAX_BUTTONS = 4
 
-# 飞书卡片消息的请求体上限是 30KB（超了报 230025）。
-# 思考链路常常上万字，整段塞进去必然超限——只留尾巴，头部的"我从哪开始想"意义不大，
-# 真正有用的是它最后在算什么。
-THINKING_MAX_CHARS = 1600
-# 流式正文同理：长回答要到收尾才分片，中途先把单帧截住，否则每帧 patch 都会失败
+# 飞书卡片消息的请求体上限是 30KB（超了报 230025）。这里按 28KB 规划，
+# 给外层请求包装留 2KB 余量。思考窗口不按字数拍死，而是量完正文再分配。
+CARD_MAX_BYTES = 28 * 1024
+# 流式正文：长回答要到收尾才分片，中途先把单帧截住，否则每帧 patch 都会失败
 STREAM_MAX_CHARS = 3000
 
 
@@ -86,27 +86,61 @@ def _card(title: str, elements: list[dict[str, Any]], color: str = "blue") -> di
     return card
 
 
-def _tail(text: str, limit: int) -> str:
-    """只留最后 limit 个字，前面被砍掉的部分明说。
+def _json_bytes(obj: Any) -> int:
+    """按实际发出去的序列化方式算字节数（中文不转义，3 字节/字）。"""
+    return len(json.dumps(obj, ensure_ascii=False).encode("utf-8"))
 
-    思考链路是真·思维流，越往后越接近结论；截头留尾比截尾留头有用得多。
+
+def _tail_bytes(text: str, budget: int) -> str:
+    """按**字节**预算截尾，前面丢掉的字数明说。
+
+    留尾不留头是因为思考链路越往后越接近结论，开头"我先看看…"信息量低。
+
+    不能用字数估：中文 3 字节/字，再叠加换行、引号的 JSON 转义，按字数算
+    很容易估多或估少。这里直接裁 UTF-8 字节，切口落在多字节字符中间就丢掉
+    残片；省略提示自身也占预算，所以迭代两次把账算平。
     """
-    if len(text) <= limit:
+    if budget <= 0:
+        return ""
+    data = text.encode("utf-8")
+    if len(data) <= budget:
         return text
-    dropped = len(text) - limit
-    return f"…（前面 {dropped:,} 字已省略）…\n\n{text[dropped:]}"
+
+    room = budget
+    for _ in range(4):
+        tail = (data[len(data) - room :] if room > 0 else b"").decode(
+            "utf-8", errors="ignore"
+        )
+        prefix = f"…（前面 {len(text) - len(tail):,} 字已省略）…\n\n"
+        new_room = budget - len(prefix.encode("utf-8"))
+        if new_room == room:
+            break
+        room = max(0, new_room)
+
+    tail = (data[len(data) - room :] if room > 0 else b"").decode(
+        "utf-8", errors="ignore"
+    )
+    if not tail:
+        return ""
+    return f"…（前面 {len(text) - len(tail):,} 字已省略）…\n\n{tail}"
 
 
-def thinking_panel(text: str, open_: bool = False, rounds: int = 1) -> dict[str, Any]:
+def thinking_panel(
+    text: str, open_: bool = False, rounds: int = 1, *, budget: int | None = None
+) -> dict[str, Any]:
     """折叠面板：把模型的思考链路收在正文上方，默认收起。
 
     用官方 v1 组件 collapsible_panel（飞书 V7.9+ 客户端支持）。标题只留状态和字数，
     展开后才看得到内容——否则一张卡片会被几千字思考撑爆，回答反而要往下翻。
+
+    `budget` 是可给内容用的字节数（由 stream_card 量完正文后算出来）；
+    不传则用卡片上限的一半兜底，方便单独调用。
     """
     title = f"**{'思考中' if open_ else '已思考'}**"
     if rounds > 1:
         title += f" · {rounds} 轮"
     title += f" · {len(text):,} 字"
+    content = _tail_bytes(text, budget if budget is not None else CARD_MAX_BYTES // 2)
     return {
         "tag": "collapsible_panel",
         "expanded": False,
@@ -125,7 +159,7 @@ def thinking_panel(text: str, open_: bool = False, rounds: int = 1) -> dict[str,
         "border": {"color": "grey", "corner_radius": "5px"},
         "vertical_spacing": "4px",
         "padding": "8px 8px 8px 8px",
-        "elements": [{"tag": "markdown", "content": _tail(text, THINKING_MAX_CHARS)}],
+        "elements": [{"tag": "markdown", "content": content}],
     }
 
 
@@ -145,11 +179,24 @@ def stream_card(
     body = text or "…"
     if not final and len(body) > STREAM_MAX_CHARS:
         body = f"{body[:STREAM_MAX_CHARS]}\n\n…（还在输出）"
-    elements: list[dict[str, Any]] = []
-    if thinking.strip():
-        elements.append(thinking_panel(thinking, thinking_open, max(1, thinking_rounds)))
-    elements.append(_md_block(body))
-    return _card(title, elements, "blue")
+    body_el = _md_block(body)
+    if not thinking.strip():
+        return _card(title, [body_el], "blue")
+
+    # 先用一个空面板量出「卡片骨架 + 正文 + 面板结构」占多少字节，
+    # 剩下的全部给思考内容：正文短就多放，正文长就自动让步。
+    # 不再用「1600 字」这种拍出来的数字——30KB 其实能装九千汉字。
+    skeleton = _card(
+        title,
+        [thinking_panel("", thinking_open, max(1, thinking_rounds)), body_el],
+        "blue",
+    )
+    budget = CARD_MAX_BYTES - _json_bytes(skeleton)
+    if budget <= 256:
+        # 正文自己就把预算吃光了（极少见）：宁可不显示思考，也别让整条发不出去
+        return _card(title, [body_el], "blue")
+    panel = thinking_panel(thinking, thinking_open, max(1, thinking_rounds), budget=budget)
+    return _card(title, [panel, body_el], "blue")
 
 
 def notice_card(text: str, title: str = "提示", kind: str = "info") -> dict[str, Any]:
