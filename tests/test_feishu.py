@@ -2,6 +2,7 @@
 
 import asyncio
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -119,21 +120,59 @@ async def test_update_creates_then_patches() -> None:
     api, broker = FakeApi(), InteractionBroker()
     reply = FeishuReply(api, "oc_1", broker=broker, throttle=0)
     await reply.update("第一段")
+    await asyncio.sleep(0.02)                 # 首帧建卡
     await reply.update("第一段第二段")
+    await asyncio.sleep(0.05)                 # 后续帧 patch 同一张卡
     assert len(api.cards) == 1
-    assert len(api.patches) == 1
-    assert _card_text(api.patches[0][1]) == "第一段第二段"
+    assert api.patches, "后续帧应该 patch 同一张卡"
+    assert _card_text(api.patches[-1][1]) == "第一段第二段"
+
+
+async def test_update_coalesces_into_one_frame() -> None:
+    """连续快照只画最后一帧：这是 update 不阻塞后的正常行为，不是丢内容。"""
+    api, broker = FakeApi(), InteractionBroker()
+    reply = FeishuReply(api, "oc_1", broker=broker, throttle=0)
+    for i in range(10):
+        await reply.update(f"第{i}段")
+    await asyncio.sleep(0.05)
+    assert len(api.cards) == 1
+    assert _card_text(api.cards[0]) == "第9段"
+
+
+async def test_update_never_blocks_on_slow_api() -> None:
+    """渲染慢不能拖住模型流：update 必须立刻返回。"""
+
+    class SlowApi(FakeApi):
+        async def create_card(self, chat_id, card, reply_to=None):
+            await asyncio.sleep(0.3)
+            return await super().create_card(chat_id, card, reply_to)
+
+        async def patch_card(self, message_id, card):
+            await asyncio.sleep(0.3)
+            await super().patch_card(message_id, card)
+
+    api = SlowApi()
+    reply = FeishuReply(api, "oc_1", broker=InteractionBroker(), throttle=0)
+    start = time.monotonic()
+    for i in range(20):
+        await reply.update(f"第{i}帧")
+    elapsed = time.monotonic() - start
+
+    assert elapsed < 0.1, f"update 被接口拖住了：{elapsed:.2f}s"
+    await reply.finish("最终")
+    assert len(api.cards) == 1, "并发渲染不该建出第二张卡"
 
 
 async def test_throttle_drops_middle_frames() -> None:
     api, broker = FakeApi(), InteractionBroker()
     reply = FeishuReply(api, "oc_1", broker=broker, throttle=60)
     await reply.update("a")
+    await asyncio.sleep(0.02)      # 首帧先落下来
     await reply.update("ab")       # 被节流丢弃
     await reply.finish("abc")      # 最终内容必定写入
     assert len(api.cards) == 1
-    assert len(api.patches) == 1
-    assert _card_text(api.patches[0][1]) == "abc"
+    assert _card_text(api.patches[-1][1]) == "abc"
+    assert all(_card_text(c) != "ab" for _, c in api.patches)
 
 
 async def test_finish_is_idempotent() -> None:

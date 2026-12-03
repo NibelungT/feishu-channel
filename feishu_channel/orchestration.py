@@ -61,6 +61,22 @@ class ProgressReply:
         self._last_activity = time.monotonic()
         await self._inner.update(text)
 
+    async def update_thinking(self, text: str, open_: bool = True, rounds: int = 1) -> None:
+        """转给渠道实现。没有这个能力的渠道直接忽略。"""
+        self._last_activity = time.monotonic()
+        forward = getattr(self._inner, "update_thinking", None)
+        if forward is not None:
+            await forward(text, open_, rounds)
+
+    async def status(self, text: str) -> None:
+        """只刷状态行，**不写 `_latest`**。
+
+        占位提示（「⏳ 处理中…」「排队中」）如果把 `_latest` 占掉，
+        心跳会拼成「⏳ 处理中… / ⏳ 处理中… 已用 7s」，同一句话出现两遍。
+        """
+        self._last_activity = time.monotonic()
+        await self._inner.update(text)
+
     async def finish(self, text: str) -> None:
         if self._closed:
             return

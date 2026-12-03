@@ -136,6 +136,13 @@ class Reply(Protocol):
     async def update(self, text: str) -> None:
         """用 text 替换当前展示内容（流式增量由调用方拼好再传）。"""
 
+    async def update_thinking(self, text: str, open_: bool = True, rounds: int = 1) -> None:
+        """展示模型的思考链路。渠道不支持时静默忽略即可。
+
+        `text` 是**累积**的全文（和 update 一样由调用方拼好），`open_` 表示是否
+        还在思考，`rounds` 是第几段思考（多轮工具调用会反复进出思考态）。
+        """
+
     async def finish(self, text: str) -> None:
         """写入最终内容并结束。实现需保证幂等。"""
 
@@ -171,6 +178,10 @@ class NullReply:
     async def update(self, text: str) -> None:
         return None
 
+    async def update_thinking(self, text: str, open_: bool = True, rounds: int = 1) -> None:
+        # 纯文本渠道没有折叠面板，丢掉即可
+        return None
+
     async def finish(self, text: str) -> None:
         if self._closed:
             return
@@ -201,6 +212,7 @@ class FakeReply:
         fail_after: int | None = None,
     ) -> None:
         self.updates: list[str] = []
+        self.thinking: str = ""
         self.asked: list[Question] = []
         self.finished: str | None = None
         self.closed = False
@@ -211,6 +223,9 @@ class FakeReply:
         if self._fail_after is not None and len(self.updates) >= self._fail_after:
             raise RuntimeError("模拟流式失败")
         self.updates.append(text)
+
+    async def update_thinking(self, text: str, open_: bool = True, rounds: int = 1) -> None:
+        self.thinking = text
 
     async def finish(self, text: str) -> None:
         if self.closed:

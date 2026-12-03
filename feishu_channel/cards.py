@@ -4,7 +4,8 @@
 线上最容易翻车的一类 bug。
 
 飞书卡片 v1 结构（config + header + elements）在本项目里已经验证可用，
-这里不做 2.0 schema 的迁移。
+这里不做 2.0 schema 的迁移。折叠面板 collapsible_panel 在 v1 里同样可用，
+它是官方 v1 组件（需要飞书 V7.9+ 客户端），不必为此升级到 2.0。
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ from .reply import Option, Question
 
 __all__ = [
     "stream_card",
+    "thinking_panel",
     "notice_card",
     "choice_card",
     "resolved_card",
@@ -23,6 +25,13 @@ __all__ = [
 
 # 超过这个宽度按钮会挤成一团，选项过多时由上层降级成编号文本
 MAX_BUTTONS = 4
+
+# 飞书卡片消息的请求体上限是 30KB（超了报 230025）。
+# 思考链路常常上万字，整段塞进去必然超限——只留尾巴，头部的"我从哪开始想"意义不大，
+# 真正有用的是它最后在算什么。
+THINKING_MAX_CHARS = 1600
+# 流式正文同理：长回答要到收尾才分片，中途先把单帧截住，否则每帧 patch 都会失败
+STREAM_MAX_CHARS = 3000
 
 
 def color_for(kind: str) -> str:
@@ -77,9 +86,70 @@ def _card(title: str, elements: list[dict[str, Any]], color: str = "blue") -> di
     return card
 
 
-def stream_card(text: str, title: str = "") -> dict[str, Any]:
-    """流式输出用的卡片：只有一段 markdown，反复 patch 它。"""
-    return _card(title, [_md_block(text or "…")], "blue")
+def _tail(text: str, limit: int) -> str:
+    """只留最后 limit 个字，前面被砍掉的部分明说。
+
+    思考链路是真·思维流，越往后越接近结论；截头留尾比截尾留头有用得多。
+    """
+    if len(text) <= limit:
+        return text
+    dropped = len(text) - limit
+    return f"…（前面 {dropped:,} 字已省略）…\n\n{text[dropped:]}"
+
+
+def thinking_panel(text: str, open_: bool = False, rounds: int = 1) -> dict[str, Any]:
+    """折叠面板：把模型的思考链路收在正文上方，默认收起。
+
+    用官方 v1 组件 collapsible_panel（飞书 V7.9+ 客户端支持）。标题只留状态和字数，
+    展开后才看得到内容——否则一张卡片会被几千字思考撑爆，回答反而要往下翻。
+    """
+    title = f"**{'思考中' if open_ else '已思考'}**"
+    if rounds > 1:
+        title += f" · {rounds} 轮"
+    title += f" · {len(text):,} 字"
+    return {
+        "tag": "collapsible_panel",
+        "expanded": False,
+        "header": {
+            "title": {"tag": "markdown", "content": title},
+            "vertical_align": "center",
+            "icon": {
+                "tag": "standard_icon",
+                "token": "down-small-ccm_outlined",
+                "color": "grey",
+                "size": "16px 16px",
+            },
+            "icon_position": "right",
+            "icon_expanded_angle": -180,
+        },
+        "border": {"color": "grey", "corner_radius": "5px"},
+        "vertical_spacing": "4px",
+        "padding": "8px 8px 8px 8px",
+        "elements": [{"tag": "markdown", "content": _tail(text, THINKING_MAX_CHARS)}],
+    }
+
+
+def stream_card(
+    text: str,
+    title: str = "",
+    *,
+    thinking: str = "",
+    thinking_open: bool = False,
+    thinking_rounds: int = 0,
+    final: bool = False,
+) -> dict[str, Any]:
+    """流式输出用的卡片：思考面板（可选）+ 一段 markdown，反复 patch。
+
+    `final=True` 是收尾帧，正文已经按分片规则处理过，不再截断。
+    """
+    body = text or "…"
+    if not final and len(body) > STREAM_MAX_CHARS:
+        body = f"{body[:STREAM_MAX_CHARS]}\n\n…（还在输出）"
+    elements: list[dict[str, Any]] = []
+    if thinking.strip():
+        elements.append(thinking_panel(thinking, thinking_open, max(1, thinking_rounds)))
+    elements.append(_md_block(body))
+    return _card(title, elements, "blue")
 
 
 def notice_card(text: str, title: str = "提示", kind: str = "info") -> dict[str, Any]:

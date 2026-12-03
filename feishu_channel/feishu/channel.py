@@ -56,6 +56,9 @@ class FeishuChannelConfig:
     bot_open_id: str = ""
     ack_emoji: str = "SMILE"
     reply_text_when_unsupported: str = "这个类型的消息我还处理不了。"
+    # 卡片两帧之间的最小间隔（秒）。渲染在后台跑，不影响模型吐字；
+    # 调小只是让上屏更连贯，代价是更多 patch 请求。
+    reply_throttle: float = 0.8
     guards: Iterable[Guard] = field(default_factory=tuple)
     policy: TurnPolicy = field(default_factory=TurnPolicy)
 
@@ -81,6 +84,7 @@ class FeishuChannel:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._bot_open_id = config.bot_open_id
         self._orchestrator = Orchestrator(handler, config.policy)
+        self._bg_tasks: set[asyncio.Task] = set()
         self._chain = GuardChain(
             [
                 DedupGuard(),
@@ -176,7 +180,8 @@ class FeishuChannel:
             return
 
         if self._config.ack_emoji:
-            await self._ack(raw.id)
+            # 表情只是"看到了"的提示，不该挡在消息处理前面（每条约 100~300ms）
+            self._fire(self._ack(raw.id))
 
         logger.info(
             "收到消息 chat_id=%s id=%s type=%s p2p=%s mentioned=%s",
@@ -227,7 +232,11 @@ class FeishuChannel:
                 return
 
         reply = FeishuReply(
-            self._api_source(), accepted.chat_id, broker=self._broker, reply_to=accepted.id
+            self._api_source(),
+            accepted.chat_id,
+            broker=self._broker,
+            reply_to=accepted.id,
+            throttle=self._config.reply_throttle,
         )
         try:
             # 串行、超时、心跳、异常收尾都在编排层完成，这里只负责接线
@@ -365,6 +374,12 @@ class FeishuChannel:
 
             self._api = LarkFeishuApi(self._client_source())
         return self._api
+
+    def _fire(self, coro) -> None:
+        """后台跑一个不参与主流程的协程（表情、预热之类的边角料）。"""
+        task = asyncio.create_task(coro)
+        self._bg_tasks.add(task)
+        task.add_done_callback(self._bg_tasks.discard)
 
     async def _ack(self, message_id: str) -> None:
         """加个表情表示"看到了"。失败绝不影响主流程——连取 API 都可能抛。"""
